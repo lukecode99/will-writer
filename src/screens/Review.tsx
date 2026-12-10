@@ -264,6 +264,17 @@ export default function Review({ id, data, onEdit, onBack, onRestart }: Props) {
   const canGenerate = blocking.length === 0;
   const showGuardians = hasMinorChildren(data);
 
+  // The standalone £10 PDF download is a paid *digital* good, and Apple requires
+  // such sales to go through In-App Purchase (Guideline 3.1.1). Rather than add
+  // StoreKit, the iOS build simply doesn't offer PDF-only: print & post (a
+  // physical good, correctly sold via Stripe and exempt from IAP) is the only
+  // paid route in the app, and the PDF download is on the website. The one
+  // exception is a re-download after a print order has already been paid for on
+  // this device — that is a courtesy on an existing physical purchase, not a new
+  // digital sale — so the button reappears once `unlocked`. On web nothing
+  // changes: the £10 download stays.
+  const showDownload = Platform.OS === 'web' || unlocked;
+
   async function handleGenerate() {
     // The button is disabled while anything is blocking, but the check is
     // repeated here because a disabled button is a presentation detail and this
@@ -296,10 +307,11 @@ export default function Review({ id, data, onEdit, onBack, onRestart }: Props) {
       return;
     }
 
-    // iOS: the £10 download must be sold through Apple In-App Purchase (Apple
-    // requires it for digital content). That ships in a dedicated native build
-    // once the Paid Applications Agreement is live; until then TestFlight builds
-    // deliver the download free. Web is the paid path today.
+    // iOS: there is no standalone paid PDF download — the button is hidden
+    // unless this will's print order has already been paid for (`unlocked`),
+    // which is handled by the early return above. This line is therefore only a
+    // defensive fallback and never reached through the UI on iOS. The paid £10
+    // download lives on the website; the app sells only the physical print.
     await downloadNow();
   }
 
@@ -540,27 +552,29 @@ export default function Review({ id, data, onEdit, onBack, onRestart }: Props) {
         </Text>
       </View>
 
-      <TouchableOpacity
-        style={[shared.primaryBtn, (generating || !canGenerate) ? styles.btnDisabled : null]}
-        onPress={() => { haptic(); handleGenerate(); }}
-        disabled={generating || !canGenerate}
-      >
-        {generating
-          ? <ActivityIndicator color="#fff" />
-          : <Text style={shared.primaryBtnText}>
-              {unlocked || Platform.OS !== 'web'
-                ? '⬇️  Download Will PDF'
-                : '⬇️  Download Will PDF — £10'}
-            </Text>
-        }
-      </TouchableOpacity>
+      {showDownload ? (
+        <TouchableOpacity
+          style={[shared.primaryBtn, (generating || !canGenerate) ? styles.btnDisabled : null]}
+          onPress={() => { haptic(); handleGenerate(); }}
+          disabled={generating || !canGenerate}
+        >
+          {generating
+            ? <ActivityIndicator color="#fff" />
+            : <Text style={shared.primaryBtnText}>
+                {unlocked || Platform.OS !== 'web'
+                  ? '⬇️  Download Will PDF'
+                  : '⬇️  Download Will PDF — £10'}
+              </Text>
+          }
+        </TouchableOpacity>
+      ) : null}
 
       <Button
         label="📬  Print &amp; post my will — £14.99"
-        variant="secondary"
+        variant={showDownload ? 'secondary' : 'primary'}
         onPress={handlePrintService}
         disabled={generating || !canGenerate}
-        style={{ marginTop: 10 }}
+        style={{ marginTop: showDownload ? 10 : 0 }}
       />
 
       {!canGenerate ? (
