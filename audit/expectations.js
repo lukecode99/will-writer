@@ -162,8 +162,9 @@ const RAW = {
       '4. SPECIFIC GIFTS',
       '5. BURDEN OF INHERITANCE TAX',
       '6. RESIDUARY ESTATE',
-      '7. POWERS OF MY EXECUTORS AND TRUSTEES',
-      '8. FUNERAL WISHES',
+      '7. BENEFICIARIES UNDER 18',
+      '8. POWERS OF MY EXECUTORS AND TRUSTEES',
+      '9. FUNERAL WISHES',
       'SURVIVORSHIP AND SUBSTITUTION',
       'ATTESTATION',
       'DATE OF SIGNING',
@@ -179,7 +180,8 @@ const RAW = {
       'DRAFT — DO NOT SIGN',
       'DRAFT — THIS DOCUMENT IS INCOMPLETE',
       'APPOINTMENT OF GUARDIANS',
-      'TRUSTS FOR MINOR BENEFICIARIES',
+      // Nobody is flagged, so the under-18 clause names nobody.
+      'this applies, among others, to',
     ],
     check: all(
       noMarkers,
@@ -236,7 +238,7 @@ const RAW = {
     mustContain: [
       '4. APPOINTMENT OF GUARDIANS',
       'section 5(3) of the Children Act 1989',
-      'TRUSTS FOR MINOR BENEFICIARIES',
+      'BENEFICIARIES UNDER 18',
       '(held on trust until age 18)',
     ],
     mustNotContain: ['DRAFT — DO NOT SIGN'],
@@ -246,8 +248,12 @@ const RAW = {
       // provisions rather than granting the trustees a dispositive discretion.
       // Two needles because the sentence straddles a page break in this
       // fixture, and the page footer interrupts a single one.
-      documentSays('their share shall pass as if that beneficiary'),
-      documentSays('had failed to survive me by 30 days, in accordance with the substitution provisions set out above.'),
+      documentSays('their gift or share shall pass under this Will as if that beneficiary'),
+      documentSays('in accordance with any survivorship and substitution provisions of this Will that apply to it.'),
+      // A flagged beneficiary is named in the clause.
+      documentSays('this applies, among others, to Oliver Smith'),
+      // The clause reaches every gift, not only the residue.
+      documentSays('including a specific gift, a share of my residuary estate, and any gift or share passing to a person in substitution for another beneficiary'),
       advisoryDoesNotMention('have not appointed a guardian'),
       // This fixture flags Oliver as a minor and leaves Amelia, born 2019,
       // unflagged. That was there before the switch was checked against
@@ -313,17 +319,19 @@ const RAW = {
     ),
   },
 
-  // The other direction, and the one with teeth: young children, neither switch
-  // set, so the document carries no trust for a minor beneficiary at all. The
-  // absent clause is asserted directly as well as through the advisory, because
-  // the advisory's wording is only correct if the clause really is missing.
+  // The other direction: young children, neither switch set. This used to
+  // leave the document with no trust for a minor at all (launch blocker 4 of
+  // the Dec 2026 review). The under-18 clause is now in every will, so the
+  // children are covered by its words; the advisory says so, and still asks for
+  // the switch so the summary and the clause name them.
   'young-children-none-flagged': {
     verdict: 'ok',
-    mustNotContain: ['TRUSTS FOR MINOR BENEFICIARIES', 'DRAFT — DO NOT SIGN'],
+    mustContain: ['BENEFICIARIES UNDER 18'],
+    mustNotContain: ['DRAFT — DO NOT SIGN', 'no trust for a young beneficiary at all'],
     check: all(
       noMarkers,
-      advisoryMentions('no trust for a young beneficiary at all'),
-      advisoryMentions('cannot give your executors a valid receipt'),
+      advisoryMentions('still covers them'),
+      advisoryMentions('they are not named in it'),
     ),
   },
 
@@ -739,7 +747,7 @@ const RAW = {
 
   'long-text': {
     verdict: 'ok',
-    mustContain: ['8. FUNERAL WISHES', 'Royal National Lifeboat Institution'],
+    mustContain: ['9. FUNERAL WISHES', 'Royal National Lifeboat Institution'],
     mustNotContain: ['DRAFT — DO NOT SIGN'],
     // The point of this one is pagination: the common checks assert nothing is
     // drawn off the bottom of a page and that every page is numbered.
@@ -1017,7 +1025,7 @@ const RAW = {
   'charity-residuary': {
     verdict: 'ok',
     mustContain: ['• Cancer Research UK (a registered charity) — 50%'],
-    mustNotContain: ['DRAFT — DO NOT SIGN', 'TRUSTS FOR MINOR BENEFICIARIES'],
+    mustNotContain: ['DRAFT — DO NOT SIGN', 'this applies, among others, to Cancer Research UK'],
     check: all(
       noMarkers,
       documentSays(

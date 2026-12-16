@@ -2,6 +2,7 @@
   "expo": {
     "name": "SortedWill",
     "slug": "will-writer",
+    "scheme": "sortedwill",
     "version": "1.0.0",
     "orientation": "portrait",
     "icon": "./assets/icon.png",

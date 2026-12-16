@@ -603,15 +603,11 @@ export function minorFlagWarning(data: WillData, b: Beneficiary): string {
   }
 
   if (!b.isMinor && age < 18) {
-    // The severity genuinely differs. The trust clause is written to catch any
-    // beneficiary who is under 18 at the date of death, so an unflagged child is
-    // still covered by its operative words as long as the clause is in the
-    // document at all — and it is only in the document if somebody is flagged.
-    // Saying "there is no trust" when there is one would be the same class of
-    // error as the switch itself.
-    return data.beneficiaries.some(other => other.isMinor)
-      ? `${who} is ${age} according to Partner & Children, but is not marked as under 18. The trust in your will covers any beneficiary who is under 18 when you die, so their share would still be held — but they are not named in it, and the summary shows their share as an outright gift.`
-      : `${who} is ${age} according to Partner & Children, but is not marked as under 18, and neither is anyone else. Your will therefore contains no trust for a young beneficiary at all, and a person under 18 cannot give your executors a valid receipt for their share.`;
+    // The will's under-18 clause is in every document and covers any
+    // beneficiary under 18 at the date of death, so an unflagged child is still
+    // protected by its words. The switch still matters: it names them in the
+    // clause and shows their share as held on trust in the summary.
+    return `${who} is ${age} according to Partner & Children, but is not marked as under 18. The clause in your will for beneficiaries under 18 still covers them, so their share would be held until they turn 18 — but they are not named in it, and the summary shows their share as an outright gift.`;
   }
 
   return '';

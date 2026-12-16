@@ -12,13 +12,20 @@
  *                           Verifies the session is PAID (via Stripe) and not
  *                           already fulfilled (idempotency), then submits the PDF
  *                           to Intelliprint confirmed:true. Returns {ok,letterId}.
- *   POST /stripe-webhook -> verifies signature; auto-refunds a session that was
- *                           paid but never claimed within the grace window.
+ *   GET  /return         -> where Stripe sends an iOS customer after Checkout;
+ *                           bounces them to the app's deep link
+ *                           (sortedwill://paid?session_id=...) so the in-app
+ *                           browser closes and the app finishes the order.
+ *   POST /stripe-webhook -> verifies signature; records each paid session so the
+ *                           scheduled sweep can refund it if it is never printed.
+ *   scheduled (cron)     -> the unclaimed-order sweep: refunds a paid print
+ *                           order that has not printed within the grace window.
  *   POST /print-webhook  -> verifies the Svix signature on Intelliprint's
  *                           `letter.updated`; on `dispatched` emails the customer.
  *
  * Nothing about the will itself is persisted. The only things stored in KV are:
- *   fulfilled:<sessionId> = letterId           (idempotency flag, TTL 90d)
+ *   fulfilled:<sessionId> = letterId | RESERVED | REFUNDED  (TTL 90d)
+ *   paid:<sessionId>      = paidAt seconds     (refund-sweep queue, TTL 14d)
  *   letter:<letterId>     = {email, dispatchedNotified}  (email only, TTL 30d)
  *   count:<yyyy-mm-dd>    = n                   (daily circuit-breaker)
  * — an email address and a couple of ids, never a name/address/beneficiary.
@@ -29,6 +36,20 @@ const IP_BASE = 'https://api.intelliprint.net/v1';
 // Sentinel stored at fulfilled:<session> while a /send is mid-print, so a
 // concurrent or repeat request cannot start a second letter for the same order.
 const RESERVED = 'RESERVED';
+
+// Sentinel stored at fulfilled:<session> once the sweep has refunded an order
+// that was never printed, so a late /send can never print against money that
+// has already gone back to the customer.
+const REFUNDED = 'REFUNDED';
+
+// The paid:<session> queue keys live for 14 days; the grace window must end
+// well inside that or a key could expire before the sweep acts on it.
+const PAID_KEY_TTL = 60 * 60 * 24 * 14;
+const MAX_GRACE_HOURS = 24 * 12;
+
+// Cap on Stripe-touching checks per cron run, to stay well inside the Workers
+// subrequest limit. Anything left over is picked up by the next hourly run.
+const SWEEP_MAX_PER_RUN = 20;
 
 export default {
   async fetch(request, env, ctx) {
@@ -41,7 +62,7 @@ export default {
 
     try {
       if (url.pathname === '/order' && request.method === 'POST') {
-        return withCors(await handleOrder(request, env), cors);
+        return withCors(await handleOrder(request, env, url), cors);
       }
       if (url.pathname === '/verify' && request.method === 'POST') {
         return withCors(await handleVerify(request, env), cors);
@@ -76,6 +97,9 @@ export default {
       if (url.pathname === '/health') {
         return json({ ok: true, testmode: isTestMode(env) }, 200);
       }
+      if (url.pathname === '/return' && request.method === 'GET') {
+        return handleReturn(url, env);
+      }
       return withCors(json({ error: 'not_found' }, 404), cors);
     } catch (err) {
       // Never leak internals to the client; the will flow must fail closed.
@@ -83,11 +107,20 @@ export default {
       return withCors(json({ error: 'server_error' }, 500), cors);
     }
   },
+
+  // Cron trigger (see wrangler.toml): refund paid print orders never printed.
+  async scheduled(event, env, ctx) {
+    ctx.waitUntil(
+      sweepUnclaimed(env).catch(err =>
+        console.error('refund sweep failed', err && err.stack ? err.stack : String(err)),
+      ),
+    );
+  },
 };
 
 /* ------------------------------------------------------------------ /order */
 
-async function handleOrder(request, env) {
+async function handleOrder(request, env, url) {
   const body = await request.json().catch(() => ({}));
   // Two products, both priced server-side. A client-supplied amount is ignored.
   //   print    (£14.99) -> pack is printed and posted via Intelliprint (/send)
@@ -100,8 +133,19 @@ async function handleOrder(request, env) {
   // Redirect back to the site ROOT with the session id in the query. The app
   // reads ?session_id off any path, and root is the one URL guaranteed to exist
   // on a static SPA host (GitHub Pages 404s deep paths like /paid).
-  params.set('success_url', `${appOrigin(env)}/?session_id={CHECKOUT_SESSION_ID}`);
-  params.set('cancel_url', `${appOrigin(env)}/`);
+  //
+  // The iOS app asks for `returnTo: 'app'`. It opens Checkout in an in-app
+  // browser session that closes when it sees the app's own URL scheme, so the
+  // customer has to come back via sortedwill://paid. Stripe is sent to this
+  // worker's /return (a plain https URL, which Checkout always accepts), and
+  // /return redirects on to the deep link.
+  if (body.returnTo === 'app') {
+    params.set('success_url', `${url.origin}/return?session_id={CHECKOUT_SESSION_ID}`);
+    params.set('cancel_url', `${url.origin}/return?cancelled=1`);
+  } else {
+    params.set('success_url', `${appOrigin(env)}/?session_id={CHECKOUT_SESSION_ID}`);
+    params.set('cancel_url', `${appOrigin(env)}/`);
+  }
   params.set('line_items[0][price_data][currency]', 'gbp');
   params.set(
     'line_items[0][price_data][product_data][name]',
@@ -133,7 +177,8 @@ async function handleOrder(request, env) {
 /* ----------------------------------------------------------------- /verify */
 
 // Download orders never upload the PDF — it is generated and saved on-device.
-// This just confirms, server-side, that the session was paid at the DOWNLOAD
+// (The iOS app also uses this, with product 'print', as an upload-free "was it
+// paid?" check.) This just confirms, server-side, that the session was paid at the DOWNLOAD
 // price, so the app only unlocks the download after real money moved. Read-only
 // and idempotent: it stores nothing and can be called on every return/reload.
 async function handleVerify(request, env) {
@@ -154,9 +199,12 @@ async function handleVerify(request, env) {
   if (!session || session.payment_status !== 'paid') {
     return json({ error: 'not_paid' }, 402);
   }
-  // Bind the session to the download price: a £10 session can never be spent as
-  // a £14.99 print, and vice-versa (see /send's own amount check).
-  if (session.amount_total !== downloadPence(env) || session.currency !== 'gbp') {
+  // Bind the session to the product's price: a £10 session can never be spent
+  // as a £14.99 print, and vice-versa (see /send's own amount check). The iOS
+  // app asks with product 'print' only to learn whether a checkout it lost
+  // track of was paid, before it uploads anything; that unlocks nothing here.
+  const expected = body.product === 'print' ? pricePence(env) : downloadPence(env);
+  if (session.amount_total !== expected || session.currency !== 'gbp') {
     return json({ error: 'amount_mismatch' }, 402);
   }
   return json({ ok: true, testmode: isTestMode(env) }, 200);
@@ -184,17 +232,23 @@ async function handleSend(request, env, ctx) {
   }
 
   // 1) Idempotency: one letter per paid session, ever. `fulfilled:<session>`
-  //    holds either the letterId (done) or the sentinel RESERVED (a submit is
-  //    in flight). A browser refresh or a double-tap must never print twice.
+  //    holds the letterId (done), the sentinel RESERVED (a submit is in
+  //    flight), or REFUNDED (the unclaimed-order sweep refunded it). A browser
+  //    refresh or a double-tap must never print twice.
   const fkey = `fulfilled:${sessionId}`;
   const already = await env.ORDERS.get(fkey);
-  if (already && already !== RESERVED) {
-    return json({ ok: true, letterId: already, reused: true }, 200);
+  if (already === REFUNDED) {
+    // The order sat unclaimed past the grace window and was refunded. Never
+    // print against money we have already handed back.
+    return json({ error: 'refunded' }, 410);
   }
   if (already === RESERVED) {
     // A concurrent request already owns this session and is mid-print. Tell the
-    // client to retry shortly; it will then get the letterId from the branch above.
+    // client to retry shortly; it will then get the letterId from the branch below.
     return json({ error: 'processing' }, 409);
+  }
+  if (already) {
+    return json({ ok: true, letterId: already, reused: true }, 200);
   }
 
   // 2) Payment gate — trust Stripe, not the client.
@@ -207,15 +261,10 @@ async function handleSend(request, env, ctx) {
     return json({ error: 'amount_mismatch' }, 402);
   }
 
-  // 2b) Reserve the session BEFORE the slow Intelliprint call, and AWAIT the
-  //     write so a subsequent request sees it. This closes the double-print
-  //     window that a fire-and-forget post-print write left open. (KV is only
-  //     eventually consistent across regions, so this narrows — not eliminates
-  //     — a truly simultaneous multi-colo race; a Durable Object lock would be
-  //     the fully-atomic upgrade if that ever proves necessary.)
-  await env.ORDERS.put(fkey, RESERVED, { expirationTtl: 60 * 60 * 24 * 90 });
-
-  // 3) Circuit-breaker independent of Intelliprint's own controls.
+  // 3) Circuit-breaker independent of Intelliprint's own controls. Checked
+  //    BEFORE the reservation below: a 429 here must leave nothing behind, or
+  //    every retry (including tomorrow's, once the cap resets) would hit the
+  //    RESERVED sentinel and get 409 for the 90-day life of the key.
   const day = utcDay();
   const countKey = `count:${day}`;
   const count = parseInt((await env.ORDERS.get(countKey)) || '0', 10);
@@ -224,24 +273,43 @@ async function handleSend(request, env, ctx) {
     return json({ error: 'daily_cap' }, 429);
   }
 
-  // 4) Submit to Intelliprint. testmode in dev = no charge, hidden.
-  const ip = new FormData();
-  ip.append('type', 'letter');
-  ip.append('file', file, filenameOf(file));
-  ip.append('recipients[0][address][name]', name);
-  ip.append('recipients[0][address][line]', line);
-  ip.append('recipients[0][address][postcode]', postcode);
-  ip.append('recipients[0][address][country]', country);
-  ip.append('postage[service]', env.POSTAGE_SERVICE || 'uk_first_class');
-  ip.append('confirmed', 'true');
-  ip.append('testmode', isTestMode(env) ? 'true' : 'false');
+  // 3b) Reserve the session BEFORE the slow Intelliprint call, and AWAIT the
+  //     write so a subsequent request sees it. This closes the double-print
+  //     window that a fire-and-forget post-print write left open. (KV is only
+  //     eventually consistent across regions, so this narrows — not eliminates
+  //     — a truly simultaneous multi-colo race; a Durable Object lock would be
+  //     the fully-atomic upgrade if that ever proves necessary.)
+  await env.ORDERS.put(fkey, RESERVED, { expirationTtl: 60 * 60 * 24 * 90 });
 
-  const ipRes = await fetch(`${IP_BASE}/prints`, {
-    method: 'POST',
-    headers: { Authorization: `Bearer ${env.INTELLIPRINT_API_KEY}` },
-    body: ip,
-  });
-  const ipJson = await ipRes.json().catch(() => ({}));
+  // From here on, any way out that is not a confirmed letter must release the
+  // reservation — including a thrown network error from fetch(), which used to
+  // skip the release and strand the order on RESERVED.
+  let ipRes;
+  let ipJson;
+  try {
+    // 4) Submit to Intelliprint. testmode in dev = no charge, hidden.
+    const ip = new FormData();
+    ip.append('type', 'letter');
+    ip.append('file', file, filenameOf(file));
+    ip.append('recipients[0][address][name]', name);
+    ip.append('recipients[0][address][line]', line);
+    ip.append('recipients[0][address][postcode]', postcode);
+    ip.append('recipients[0][address][country]', country);
+    ip.append('postage[service]', env.POSTAGE_SERVICE || 'uk_first_class');
+    ip.append('confirmed', 'true');
+    ip.append('testmode', isTestMode(env) ? 'true' : 'false');
+
+    ipRes = await fetch(`${IP_BASE}/prints`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${env.INTELLIPRINT_API_KEY}` },
+      body: ip,
+    });
+    ipJson = await ipRes.json().catch(() => ({}));
+  } catch (err) {
+    console.error('intelliprint submit threw', err && err.stack ? err.stack : String(err));
+    await env.ORDERS.delete(fkey).catch(() => {});
+    return json({ error: 'print_failed', code: null }, 502);
+  }
   if (!ipRes.ok || !ipJson.id) {
     console.error('intelliprint submit failed', ipRes.status, JSON.stringify(ipJson).slice(0, 500));
     // Payment succeeded but printing did not. Release the reservation so the
@@ -279,6 +347,131 @@ async function handleSend(request, env, ctx) {
   return json({ ok: true, letterId, testmode: isTestMode(env) }, 200);
 }
 
+/* ----------------------------------------------------------------- /return */
+
+// The bounce from Stripe Checkout back into the iOS app. Only a well-formed
+// Checkout session id is passed through, so this cannot be used to send a
+// visitor anywhere but the app's own scheme. The app re-checks payment with
+// /send, so the id here is a hint, never proof of payment.
+function handleReturn(url, env) {
+  const scheme = appScheme(env);
+  const sid = url.searchParams.get('session_id') || '';
+  const target = /^cs_[A-Za-z0-9_]{8,250}$/.test(sid)
+    ? `${scheme}://paid?session_id=${sid}`
+    : `${scheme}://cancelled`;
+  return new Response(null, {
+    status: 302,
+    headers: { Location: target, 'Cache-Control': 'no-store' },
+  });
+}
+
+/* --------------------------------------------------- unclaimed-order sweep */
+
+// Hourly. Walks the paid:<session> queue written by the Stripe webhook and, for
+// any print order older than the grace window that never printed, refunds it in
+// full — the promise made on the Checkout page ("We refund in full if it has
+// not yet printed"). Download orders are delivered on-device and are skipped.
+async function sweepUnclaimed(env) {
+  const graceSec = refundAfterHours(env) * 3600;
+  const now = nowSec();
+  let cursor;
+  let checked = 0;
+  const tally = { printed: 0, refunded: 0, skipped: 0, waiting: 0 };
+  do {
+    const page = await env.ORDERS.list({ prefix: 'paid:', cursor });
+    for (const k of page.keys) {
+      const meta = k.metadata || {};
+      let paidAt = parseInt(meta.paidAt, 10);
+      if (!Number.isFinite(paidAt)) {
+        // Records written before metadata was added keep the time as the value.
+        paidAt = parseInt((await env.ORDERS.get(k.name)) || '', 10);
+      }
+      if (Number.isFinite(paidAt) && now - paidAt < graceSec) {
+        tally.waiting++;
+        continue;
+      }
+      if (checked >= SWEEP_MAX_PER_RUN) {
+        console.log('refund sweep: per-run limit reached, continuing next run');
+        cursor = undefined;
+        break;
+      }
+      checked++;
+      const sessionId = k.name.slice('paid:'.length);
+      try {
+        const outcome = await sweepOne(env, sessionId, meta);
+        tally[outcome] = (tally[outcome] || 0) + 1;
+      } catch (err) {
+        // Leave the queue key in place; the next run tries again.
+        console.error('refund sweep: session failed', sessionId, err && err.message);
+      }
+    }
+    if (checked < SWEEP_MAX_PER_RUN) cursor = page.list_complete ? undefined : page.cursor;
+  } while (cursor);
+  console.log('refund sweep done', JSON.stringify(tally));
+  return tally;
+}
+
+// Decide one overdue paid session. Returns 'printed' | 'refunded' | 'skipped'.
+async function sweepOne(env, sessionId, meta) {
+  const paidKey = `paid:${sessionId}`;
+  const fkey = `fulfilled:${sessionId}`;
+
+  if (meta.product === 'download') {
+    await env.ORDERS.delete(paidKey);
+    return 'skipped';
+  }
+
+  const state = await env.ORDERS.get(fkey);
+  if (state === RESERVED) {
+    // /send always releases its reservation on failure, so a reservation this
+    // old means the worker died mid-print and Intelliprint may hold a letter.
+    // Don't guess: flag it for a person and leave it queued.
+    console.error('refund sweep: stuck reservation, check Intelliprint by hand', sessionId);
+    return 'skipped';
+  }
+  if (state) {
+    // A letterId (printed) or REFUNDED (already done): nothing left to do.
+    await env.ORDERS.delete(paidKey);
+    return state === REFUNDED ? 'skipped' : 'printed';
+  }
+
+  const session = await stripe(env, 'GET', `/v1/checkout/sessions/${sessionId}`);
+  const isOurPrintOrder =
+    session &&
+    session.payment_status === 'paid' &&
+    session.metadata && session.metadata.app === 'sortedwill' &&
+    session.metadata.product !== 'download' &&
+    session.amount_total === pricePence(env) &&
+    session.currency === 'gbp' &&
+    session.payment_intent;
+  if (!isOurPrintOrder) {
+    await env.ORDERS.delete(paidKey);
+    return 'skipped';
+  }
+
+  // Block printing first, then refund. If the refund fails, lift the block so
+  // the customer can still be served and the next run retries the refund.
+  // (KV has no compare-and-set, so a /send landing in the same instant could
+  // slip past; the window is the few ms between these calls, days after payment.)
+  await env.ORDERS.put(fkey, REFUNDED, { expirationTtl: 60 * 60 * 24 * 90 });
+  const pi = typeof session.payment_intent === 'string' ? session.payment_intent : session.payment_intent.id;
+  const params = new URLSearchParams();
+  params.set('payment_intent', pi);
+  params.set('metadata[app]', 'sortedwill');
+  params.set('metadata[reason]', 'unclaimed_print_order');
+  params.set('metadata[session]', sessionId);
+  try {
+    // The idempotency key makes a retried refund for the same session a no-op.
+    await stripe(env, 'POST', '/v1/refunds', params, { 'Idempotency-Key': `sortedwill-refund-${sessionId}` });
+  } catch (err) {
+    await env.ORDERS.delete(fkey).catch(() => {});
+    throw err;
+  }
+  await env.ORDERS.delete(paidKey);
+  console.log('refund sweep: refunded unclaimed order', sessionId);
+  return 'refunded';
+}
+
 /* --------------------------------------------------------- /stripe-webhook */
 
 async function handleStripeWebhook(request, env) {
@@ -287,14 +480,19 @@ async function handleStripeWebhook(request, env) {
   const event = await verifyStripe(payload, sig, env.STRIPE_WEBHOOK_SECRET);
   if (!event) return json({ error: 'bad_signature' }, 400);
 
-  // We do not fulfil from here (the PDF only exists on-device). This exists so
-  // a session that is paid but never claimed can be auto-refunded later by a
-  // scheduled sweep; for now just acknowledge so Stripe stops retrying.
+  // We do not fulfil from here (the PDF only exists on-device). This queues the
+  // paid session for the scheduled sweep (see sweepUnclaimed), which refunds it
+  // if it has not printed within the grace window. The time and product go in
+  // the key's metadata so the sweep can triage from a list() without a read.
   if (event.type === 'checkout.session.completed') {
     const s = event.data && event.data.object;
-    if (s && s.id) {
-      // 7-day claim window; a cron trigger (see wrangler.toml) sweeps these.
-      await env.ORDERS.put(`paid:${s.id}`, String(nowSec()), { expirationTtl: 60 * 60 * 24 * 14 });
+    if (s && s.id && s.payment_status === 'paid') {
+      const paidAt = nowSec();
+      const product = (s.metadata && s.metadata.product) || 'print';
+      await env.ORDERS.put(`paid:${s.id}`, String(paidAt), {
+        expirationTtl: PAID_KEY_TTL,
+        metadata: { paidAt, product },
+      });
     }
   }
   return json({ received: true }, 200);
@@ -601,12 +799,13 @@ async function sha256Hex(s) {
 
 /* ------------------------------------------------------------ Stripe helper */
 
-async function stripe(env, method, path, params) {
+async function stripe(env, method, path, params, extraHeaders) {
   const res = await fetch(`https://api.stripe.com${path}`, {
     method,
     headers: {
       Authorization: `Bearer ${env.STRIPE_SECRET_KEY}`,
       ...(params ? { 'Content-Type': 'application/x-www-form-urlencoded' } : {}),
+      ...(extraHeaders || {}),
     },
     body: params ? params.toString() : undefined,
   });
@@ -717,6 +916,14 @@ function pricePence(env) {
 function downloadPence(env) {
   const n = parseInt(env.DOWNLOAD_PENCE || '1000', 10);
   return Number.isFinite(n) && n > 0 ? n : 1000;
+}
+function refundAfterHours(env) {
+  const n = parseInt(env.REFUND_AFTER_HOURS || '48', 10);
+  return Number.isFinite(n) && n > 0 ? Math.min(n, MAX_GRACE_HOURS) : 48;
+}
+function appScheme(env) {
+  const s = (env.APP_SCHEME || 'sortedwill').trim();
+  return /^[a-z][a-z0-9+.-]*$/.test(s) ? s : 'sortedwill';
 }
 function dailyCap(env) {
   const n = parseInt(env.DAILY_CAP || '50', 10);
