@@ -308,6 +308,8 @@ async function handleSend(request, env, ctx) {
   } catch (err) {
     console.error('intelliprint submit threw', err && err.stack ? err.stack : String(err));
     await env.ORDERS.delete(fkey).catch(() => {});
+    // Alert ops: a paid order could not be printed (most likely prepay dry).
+    ctxWaitUntil(ctx, [sendPrintFailAlert(env, { sessionId, status: 0, code: null })]);
     return json({ error: 'print_failed', code: null }, 502);
   }
   if (!ipRes.ok || !ipJson.id) {
@@ -315,7 +317,12 @@ async function handleSend(request, env, ctx) {
     // Payment succeeded but printing did not. Release the reservation so the
     // app can safely retry /send; we never leave a paid order un-printable.
     await env.ORDERS.delete(fkey).catch(() => {});
-    return json({ error: 'print_failed', code: (ipJson.error && ipJson.error.code) || null }, 502);
+    const failCode = (ipJson.error && ipJson.error.code) || null;
+    // Alert ops immediately — most likely cause is Intelliprint prepay credit
+    // running dry; a top-up lets the order retry. The unclaimed-order sweep
+    // auto-refunds meanwhile, so no one is left paid-but-unprinted.
+    ctxWaitUntil(ctx, [sendPrintFailAlert(env, { sessionId, status: ipRes.status, code: failCode })]);
+    return json({ error: 'print_failed', code: failCode }, 502);
   }
 
   const letterId = ipJson.id;
@@ -329,6 +336,9 @@ async function handleSend(request, env, ctx) {
   // which comes off the Stripe session, never the will.
   const email =
     (session.customer_details && session.customer_details.email) || session.customer_email || null;
+  // Bytes of the very PDF we posted, for the customer's own emailed copy.
+  // Re-read off the File (a Blob is re-readable after the FormData append).
+  const pdfBytes = new Uint8Array(await file.arrayBuffer());
   ctxWaitUntil(ctx, [
     env.ORDERS.put(countKey, String(count + 1), { expirationTtl: 60 * 60 * 48 }),
     email
@@ -342,6 +352,9 @@ async function handleSend(request, env, ctx) {
     email
       ? recordAccountOrder(env, email, { letterId, printedAt: Date.now(), product: 'print' })
       : Promise.resolve(),
+    // FAIL-SAFE: email the customer their own copy of the posted PDF + signing
+    // guidance. Best-effort; the posted copy is already committed.
+    email ? sendWillEmail(env, email, pdfBytes) : Promise.resolve(),
   ]);
 
   return json({ ok: true, letterId, testmode: isTestMode(env) }, 200);
@@ -551,6 +564,98 @@ async function sendDispatchEmail(env, to) {
     return;
   }
   console.log('dispatch email (no provider configured):', to);
+}
+
+// FAIL-SAFE (live-only, hand-merged): email the customer their own copy of the
+// very PDF we sent to print, with signing guidance in the body. Best-effort —
+// the posted copy is already committed at Intelliprint, so a failed email must
+// never fail the order.
+async function sendWillEmail(env, to, pdfBytes) {
+  const from = env.FROM_EMAIL || 'hello@sortedwill.co.uk';
+  const subject = 'Your will (copy attached)';
+  const guidance =
+    'Your will is attached as a PDF — the same document we have printed and put ' +
+    'in the first-class post to you. You can print this copy too if you like.\n\n' +
+    'A will is only legally valid once it is signed correctly:\n\n' +
+    '1. Sign it in front of two adult witnesses, who must both be present at the ' +
+    'same time and watch you sign.\n' +
+    '2. Each witness then signs it themselves, in front of you.\n' +
+    '3. A witness (or their husband, wife or civil partner) must NOT be someone ' +
+    'who inherits under the will — if they are, they lose their gift.\n\n' +
+    'Keep the signed original somewhere safe and tell your executors where it is.\n\n' +
+    'sortedwill.co.uk';
+  const html =
+    '<p>Your will is attached as a PDF — the same document we have printed and put ' +
+    'in the first-class post to you. You can print this copy too if you like.</p>' +
+    '<p><strong>A will is only legally valid once it is signed correctly:</strong></p>' +
+    '<ol>' +
+    '<li>Sign it in front of two adult witnesses, who must both be present at the ' +
+    'same time and watch you sign.</li>' +
+    '<li>Each witness then signs it themselves, in front of you.</li>' +
+    '<li>A witness (or their husband, wife or civil partner) must <strong>not</strong> ' +
+    'be someone who inherits under the will — if they are, they lose their gift.</li>' +
+    '</ol>' +
+    '<p>Keep the signed original somewhere safe and tell your executors where it is.</p>' +
+    '<p><a href="https://sortedwill.co.uk">sortedwill.co.uk</a></p>';
+
+  if (!env.RESEND_API_KEY) {
+    console.log('will email (no provider configured):', to);
+    return;
+  }
+  const res = await fetch('https://api.resend.com/emails', {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${env.RESEND_API_KEY}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      from: `SortedWill <${from}>`,
+      to,
+      subject,
+      text: guidance,
+      html,
+      attachments: [{ filename: 'your-will.pdf', content: bytesToBase64(pdfBytes) }],
+    }),
+  });
+  if (!res.ok) console.error('resend will-copy failed', res.status, (await res.text()).slice(0, 300));
+}
+
+// FAIL-SAFE (live-only, hand-merged): ops alert when a PAID order fails to
+// print (almost always = out of prepay credit). Goes to ALERT_EMAIL so a top-up
+// can happen within minutes. Carries only the Stripe session id + the failure
+// code — never anything about the will.
+async function sendPrintFailAlert(env, info) {
+  const to = env.ALERT_EMAIL;
+  if (!to) {
+    console.error('print-fail alert (no ALERT_EMAIL set):', JSON.stringify(info));
+    return;
+  }
+  const from = env.FROM_EMAIL || 'hello@sortedwill.co.uk';
+  const subject = '⚠️ SortedWill: a PAID order failed to print';
+  const text =
+    'A customer paid for a printed will but the submission to Intelliprint failed.\n\n' +
+    `Stripe session: ${info.sessionId}\n` +
+    `Intelliprint HTTP status: ${info.status}\n` +
+    `Error code: ${info.code || '(none given)'}\n\n` +
+    'Most likely cause: the Intelliprint prepay account is out of credit. Top it ' +
+    'up at account.intelliprint.net and the order can be retried.\n\n' +
+    'The reservation has been released so the app can retry, and the unclaimed ' +
+    'order will be auto-refunded if it is never printed — so no one is left paid ' +
+    'without their will. Top up so the next order prints straight away.';
+
+  if (!env.RESEND_API_KEY) {
+    console.error('print-fail alert (no provider configured):', JSON.stringify(info));
+    return;
+  }
+  const res = await fetch('https://api.resend.com/emails', {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${env.RESEND_API_KEY}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({ from: `SortedWill <${from}>`, to, subject, text }),
+  });
+  if (!res.ok) console.error('resend alert failed', res.status, (await res.text()).slice(0, 300));
 }
 
 /* -------------------------------------------------------------- accounts */
