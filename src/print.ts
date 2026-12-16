@@ -6,6 +6,10 @@
  * web, survives the round-trip to Stripe Checkout: it stashes just enough to
  * finish the job when the browser comes back to `/paid?session_id=...`.
  *
+ * On iOS the same round-trip runs through an in-app browser session
+ * (expo-web-browser) that closes when Stripe's return lands on the app's own
+ * URL scheme, `sortedwill://paid?session_id=...` (via the worker's /return).
+ *
  * It deliberately holds NO will content — only which local will to regenerate,
  * the paid session id, and the postal address the user typed.
  */
@@ -25,6 +29,16 @@ export interface PostalAddress {
 }
 
 const PENDING_KEY = 'sortedwill.pendingPrint.v1';
+
+/** The app's URL scheme. Must match `expo.scheme` in app.json and the worker's APP_SCHEME. */
+export const APP_SCHEME = 'sortedwill';
+
+/**
+ * How long a native pending order is worth re-checking on launch. Stripe
+ * Checkout sessions expire after 24 hours, so an older unpaid one never will
+ * be paid; a paid one that old is picked up by the worker's refund sweep.
+ */
+const PENDING_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 const DOWNLOAD_UNLOCK_PREFIX = 'sortedwill.downloadPaid.v1.';
 
 export type Product = 'print' | 'download';
@@ -35,7 +49,11 @@ interface PendingPrint {
   product: Product;
   // Present for print orders; omitted for a paid download.
   address?: PostalAddress;
+  // When checkout began (ms). Lets the app stop re-checking an abandoned order.
+  createdAt?: number;
 }
+
+export type { PendingPrint };
 
 /** Create a Stripe Checkout Session. Price + product are fixed by the worker. */
 export async function createOrder(opts?: {
@@ -45,6 +63,9 @@ export async function createOrder(opts?: {
   const body: Record<string, string> = {};
   if (opts?.email) body.email = opts.email;
   if (opts?.product) body.product = opts.product;
+  // The app needs Stripe to send the customer back through the deep link; the
+  // website wants them back on the site.
+  if (Platform.OS !== 'web') body.returnTo = 'app';
   const res = await fetch(`${PRINT_API}/order`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -74,6 +95,26 @@ export async function verifyDownload(sessionId: string): Promise<{ ok: boolean; 
     throw err;
   }
   return data;
+}
+
+/**
+ * Ask the worker whether a session has been paid, WITHOUT uploading anything.
+ * Used on iOS when the checkout sheet was closed without a clean return, and on
+ * launch for an order left pending, so the will PDF is only ever sent once
+ * payment is confirmed. Resolves false for unpaid, expired or unknown sessions.
+ */
+export async function isSessionPaid(sessionId: string, product: Product): Promise<boolean> {
+  try {
+    const res = await fetch(`${PRINT_API}/verify`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ sessionId, product }),
+    });
+    const data = await res.json().catch(() => ({}));
+    return !!(res.ok && data.ok);
+  } catch {
+    return false;
+  }
 }
 
 /* ---- download entitlement (per will, on this device) ---------------- */
@@ -352,18 +393,69 @@ export function clearReturnParam(): void {
   }
 }
 
-/** Begin checkout. On web this redirects the page; it does not return. */
+/* ---- native (iOS) return path --------------------------------------- */
+
+/**
+ * What the app should do once a native checkout comes back. `confirmed` means
+ * Stripe sent the customer back through the success deep link; otherwise the
+ * sheet was closed some other way and the order must be re-checked quietly
+ * (see `isSessionPaid`) before anything is uploaded.
+ */
+export type CheckoutReturnHandler = (sessionId: string, opts: { confirmed: boolean }) => void;
+
+let checkoutReturnHandler: CheckoutReturnHandler | null = null;
+
+/** App registers the order-completion routine here. Returns an unsubscribe. */
+export function onCheckoutReturn(handler: CheckoutReturnHandler): () => void {
+  checkoutReturnHandler = handler;
+  return () => {
+    if (checkoutReturnHandler === handler) checkoutReturnHandler = null;
+  };
+}
+
+/**
+ * The session id carried by a `sortedwill://paid?session_id=...` deep link, or
+ * null for any other URL (including `sortedwill://cancelled`).
+ */
+export function sessionIdFromReturnUrl(url: string | null | undefined): string | null {
+  if (!url) return null;
+  const m = url.match(/^sortedwill:\/\/paid\/?\?(.*)$/i);
+  if (!m) return null;
+  const sid = new URLSearchParams(m[1]).get('session_id');
+  return sid && /^cs_[A-Za-z0-9_]+$/.test(sid) ? sid : null;
+}
+
+/** True when a pending order is too old to be worth re-checking. */
+export function isPendingStale(p: PendingPrint, now = Date.now()): boolean {
+  return typeof p.createdAt === 'number' && now - p.createdAt > PENDING_MAX_AGE_MS;
+}
+
+/**
+ * Begin checkout. On web this redirects the page; it does not return.
+ *
+ * On iOS it opens Stripe in an in-app browser session and resolves when that
+ * session ends. Stripe's success page redirects to the worker's /return, which
+ * redirects to `sortedwill://paid?session_id=...`; iOS hands that URL straight
+ * back here and closes the sheet, and the registered handler (App) regenerates
+ * the PDF and sends it to print. If the sheet is closed any other way, the
+ * handler is still told, unconfirmed, so it can check with the worker in case
+ * the payment went through before the customer closed it.
+ */
 export async function beginCheckout(pending: PendingPrint, url: string): Promise<void> {
-  await stashPending(pending);
+  await stashPending({ ...pending, createdAt: Date.now() });
   if (Platform.OS === 'web' && typeof window !== 'undefined') {
     window.location.href = url;
     return;
   }
-  // Native has no in-app browser dependency here yet; open the system browser.
-  // A clean return into the app for auto-submit needs expo-web-browser + a
-  // deep-link scheme — tracked as the native follow-up.
-  const { Linking } = require('react-native');
-  await Linking.openURL(url);
+  const WebBrowser = require('expo-web-browser');
+  const result = await WebBrowser.openAuthSessionAsync(url, `${APP_SCHEME}://paid`);
+  const returned = result && result.type === 'success' ? sessionIdFromReturnUrl(result.url) : null;
+  if (!checkoutReturnHandler) return;
+  if (returned && returned === pending.sessionId) {
+    checkoutReturnHandler(returned, { confirmed: true });
+  } else {
+    checkoutReturnHandler(pending.sessionId, { confirmed: false });
+  }
 }
 
 /** Best-effort UK postcode split out of a single free-text address string. */

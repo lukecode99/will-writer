@@ -6,14 +6,28 @@ life of one request — it is streamed to Intelliprint and never stored.
 
 ## Endpoints
 
-- `POST /order` — `{ email? }` → creates a Stripe Checkout Session (price fixed
-  server-side) → `{ url, sessionId }`. App opens `url`.
+- `POST /order` — `{ email?, product?, returnTo? }` → creates a Stripe Checkout
+  Session (price fixed server-side) → `{ url, sessionId }`. App opens `url`.
+  The iOS app sends `returnTo: "app"`, so Stripe returns to `/return` below
+  instead of the website.
+- `GET /return` — Stripe's success/cancel URL for the iOS app. 302s to
+  `sortedwill://paid?session_id=…` (or `sortedwill://cancelled`), which closes
+  the in-app checkout sheet and hands the session back to the app. Only a
+  well-formed `cs_…` id is passed through.
+- `POST /verify` — `{ sessionId, product? }` → `{ ok }` if that session is paid
+  at that product's price. Uploads nothing.
 - `POST /send` — `multipart/form-data`: `sessionId`, `file` (the PDF), `name`,
   `line`, `postcode`, `country`. Verifies the session is **paid** and unspent
   (idempotency = sessionId), then submits to Intelliprint `confirmed:true`.
   → `{ ok, letterId }`.
-- `POST /stripe-webhook` — signature-verified; records paid sessions for the
-  unclaimed-refund sweep.
+- `POST /stripe-webhook` — signature-verified; queues each paid session
+  (`paid:<id>`) for the unclaimed-order sweep.
+- **Cron (hourly)** — the unclaimed-order sweep. Any paid **print** order that
+  has not printed within `REFUND_AFTER_HOURS` (default 48) is refunded in full
+  through Stripe (idempotency key per session) and marked `REFUNDED`, so a late
+  `/send` gets `410 refunded` and never prints. Downloads are never refunded by
+  the sweep. A session stuck mid-print (`RESERVED` past the window) is logged
+  for a person to check against Intelliprint, not refunded blind.
 - `POST /print-webhook` — Svix-verified `letter.updated`; on `dispatched` emails
   the customer (if an email provider is configured).
 - `GET /health` — `{ ok, testmode }`.
@@ -23,7 +37,9 @@ life of one request — it is streamed to Intelliprint and never stored.
 - Only `/send`, **after** Stripe confirms payment, ever sends `confirmed:true`.
   One paid order = one letter.
 - `DAILY_CAP` KV counter refuses more than N confirmed letters/day regardless of
-  Intelliprint's own controls.
+  Intelliprint's own controls. The cap is checked before the order is
+  reserved, and any failed print releases the reservation, so a refused or
+  failed `/send` can always be retried.
 - Keep the Intelliprint account on **prepay** so the balance is a hard ceiling.
 - In dev the worker sends Intelliprint `testmode:true` (no charge) — inferred
   from an `sk_test_` Stripe key, or forced with `TEST_MODE`.
@@ -59,7 +75,12 @@ npm run dev
 
 ## Go-live checklist
 
-- Swap `STRIPE_SECRET_KEY` for a **restricted live** key (Checkout + webhooks only).
+- Swap `STRIPE_SECRET_KEY` for a **restricted live** key: Checkout Sessions
+  (write) and **Refunds (write)** — the sweep cannot refund without it.
+- Check the Stripe webhook (`checkout.session.completed`) is live: the sweep
+  only sees orders the webhook has queued.
+- Check the cron trigger shows on the worker in the Cloudflare dashboard after
+  deploy, and watch the first few `refund sweep done` log lines.
 - Set `TEST_MODE=false`.
 - Top up / enable Intelliprint billing on the Monzo business card.
 - Rotate any key that was pasted in chat.

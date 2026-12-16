@@ -1242,44 +1242,63 @@ export async function generateWillPdf(
       { size: 11 });
   }
 
-  // ── Trusts for minor beneficiaries ────────────────────────────────────────
+  ctx = gap(ctx, 14);
+
+  // ── Beneficiaries under 18 (always emitted) ─────────────────────────────────
+  // This used to print only when a residuary beneficiary was ticked as under 18,
+  // and covered only "any share of my residuary estate". That left the commonest
+  // ways a child inherits outside it: a grandchild taking a parent's share by
+  // substitution, a child nobody ticked, and a specific gift to a child ("£5,000
+  // to my niece"). Their executors would be left with s.42 AEA 1925 instead of a
+  // power to apply the money for the child. A general clause costs nothing when
+  // nobody is under 18, so it now appears in every will and covers every gift.
+  //
+  // The contingency in (d) is unchanged in substance: a child who dies under 18
+  // is treated as having failed the survivorship condition, so the gift follows
+  // the will's own substitution provisions (or, with none, falls into residue)
+  // rather than passing through the child's estate.
+  //
+  // It is a clause of its own, not part of the residue clause, because it now
+  // reaches specific gifts too. A charity is an organisation, never "a person
+  // who has not attained the age of 18", so it is outside these words.
+  ctx = drawText(ctx, `${nextClause()}. BENEFICIARIES UNDER 18`, { font: bold, size: 11 });
+  ctx = gap(ctx, 4);
   const minorBens = data.beneficiaries.filter(b => b.isMinor && !b.isCharity);
-  if (minorBens.length > 0) {
-    ctx = gap(ctx, 10);
-    ctx = drawText(ctx, 'TRUSTS FOR MINOR BENEFICIARIES', { font: bold, size: 10 });
-    ctx = gap(ctx, 4);
-    const minorNames = minorBens.map(b => field(b.name, 'beneficiary name missing')).join(' and ');
-    ctx = drawText(ctx,
-      `Any share of my residuary estate passing to a beneficiary (including ${minorNames}) who has not ` +
-      `attained the age of 18 years at the date of my death shall be held by my Executors as trustees on ` +
-      `the following trusts:`,
-      { size: 11 });
-    ctx = gap(ctx, 4);
-    ctx = drawText(ctx,
-      `(a) The share shall be retained and held until such beneficiary attains the age of 18 years or ` +
-      `dies before that age.`,
-      { size: 11, indent: 16 });
-    ctx = gap(ctx, 4);
-    ctx = drawText(ctx,
-      `(b) During the period of the trust, my Executors shall have full power to apply any income or ` +
-      `capital of the share for the maintenance, education or benefit of such beneficiary.`,
-      { size: 11, indent: 16 });
-    ctx = gap(ctx, 4);
-    ctx = drawText(ctx,
-      `(c) On attaining the age of 18 years, the capital and any accumulated income shall be paid or ` +
-      `transferred to such beneficiary absolutely.`,
-      { size: 11, indent: 16 });
-    ctx = gap(ctx, 4);
-    // The substitution provisions are all conditioned on failing to survive by
-    // 30 days; a minor who survives the 30 days and then dies at, say, ten is
-    // outside their literal words. "As if" bridges the two so the machinery
-    // this clause points at can actually operate.
-    ctx = drawText(ctx,
-      `(d) If such beneficiary dies before attaining the age of 18, their share shall pass as if that ` +
-      `beneficiary had failed to survive me by 30 days, in accordance with the substitution provisions ` +
-      `set out above.`,
-      { size: 11, indent: 16 });
-  }
+  const minorNames = minorBens.map(b => field(b.name, 'beneficiary name missing')).join(' and ');
+  ctx = drawText(ctx,
+    `Where any gift or share under this Will (including a specific gift, a share of my residuary ` +
+    `estate, and any gift or share passing to a person in substitution for another beneficiary) ` +
+    `passes to a beneficiary who has not attained the age of 18 years at the date of my death, my ` +
+    `Executors shall hold that gift or share as trustees on the following trusts` +
+    (minorNames ? ` (and this applies, among others, to ${minorNames}):` : ':'),
+    { size: 11 });
+  ctx = gap(ctx, 4);
+  ctx = drawText(ctx,
+    `(a) The gift or share shall be retained and held until such beneficiary attains the age of 18 ` +
+    `years or dies before that age.`,
+    { size: 11, indent: 16 });
+  ctx = gap(ctx, 4);
+  ctx = drawText(ctx,
+    `(b) During the period of the trust, my Executors shall have full power to apply any income or ` +
+    `capital of the gift or share for the maintenance, education or benefit of such beneficiary, ` +
+    `including by paying it to their parent or guardian, whose receipt shall be a sufficient ` +
+    `discharge to my Executors.`,
+    { size: 11, indent: 16 });
+  ctx = gap(ctx, 4);
+  ctx = drawText(ctx,
+    `(c) On attaining the age of 18 years, the capital and any accumulated income shall be paid or ` +
+    `transferred to such beneficiary absolutely.`,
+    { size: 11, indent: 16 });
+  ctx = gap(ctx, 4);
+  // The substitution provisions are all conditioned on failing to survive by
+  // 30 days; a minor who survives the 30 days and then dies at, say, ten is
+  // outside their literal words. "As if" bridges the two so the machinery
+  // this clause points at can actually operate.
+  ctx = drawText(ctx,
+    `(d) If such beneficiary dies before attaining the age of 18, their gift or share shall pass ` +
+    `under this Will as if that beneficiary had failed to survive me by 30 days, in accordance with ` +
+    `any survivorship and substitution provisions of this Will that apply to it.`,
+    { size: 11, indent: 16 });
 
   ctx = gap(ctx, 14);
 

@@ -9,6 +9,7 @@ import {
   KeyboardAvoidingView,
   Platform,
   AppState,
+  Linking,
 } from 'react-native';
 import { SafeAreaProvider, useSafeAreaInsets } from 'react-native-safe-area-context';
 import {
@@ -43,6 +44,10 @@ import {
   clearPending,
   submitPrint,
   verifyDownload,
+  isSessionPaid,
+  isPendingStale,
+  onCheckoutReturn,
+  sessionIdFromReturnUrl,
   unlockDownload,
   loadAccount,
   verifyLogin,
@@ -416,83 +421,146 @@ export default function App() {
     });
   }, []);
 
-  // Coming back from Stripe Checkout (web). The PDF was never uploaded before
-  // payment — it is regenerated here from the still-stored will and streamed to
-  // the printer. The worker is idempotent per session, so a refresh mid-flow
-  // cannot print twice; we only strip the ?session_id once submission succeeds.
-  useEffect(() => {
-    if (!ready || !navReady) return;
-    const sessionId = peekReturnedSession();
-    if (!sessionId) return;
-    (async () => {
-      const pending = await readPending();
-      if (!pending || pending.sessionId !== sessionId) {
-        clearReturnParam();
-        await clearPending();
-        return;
-      }
-      // A return from Checkout is a paid customer, not a fresh visitor: route
-      // them off the marketing front door and onto their wills, where the print
-      // confirmation and the "Your printed wills" record will land.
-      if (navigationRef.isReady()) navigationRef.navigate('Home');
+  // Finish a paid order. The PDF was never uploaded before payment — it is
+  // regenerated here from the still-stored will and streamed to the printer.
+  // The worker is idempotent per session, so a retry cannot print twice.
+  //
+  // Web reaches this from `?session_id=` in the URL after Stripe redirects back;
+  // the param is only stripped once submission succeeds. iOS reaches it from
+  // the in-app checkout sheet (or the deep link, or an order still pending at
+  // launch). On iOS an unconfirmed return is checked with the worker first, with
+  // nothing uploaded, and dropped silently if it was never paid.
+  const completing = useRef<Set<string>>(new Set());
+  const completeCheckout = useCallback(
+    async (sessionId: string, opts: { confirmed: boolean }) => {
+      if (completing.current.has(sessionId)) return;
+      completing.current.add(sessionId);
+      const isWeb = Platform.OS === 'web';
       try {
-        const willData = loadWillData(pending.willId);
-        const bytes = await generateWillPdf(willData);
+        const pending = await readPending();
+        if (!pending || pending.sessionId !== sessionId) {
+          clearReturnParam();
+          if (isWeb) await clearPending();
+          return;
+        }
+        if (!opts.confirmed) {
+          const paid = await isSessionPaid(sessionId, pending.product);
+          if (!paid) {
+            // Abandoned or still unpaid. Keep it for a later launch until the
+            // Checkout session itself has expired, then let it go.
+            if (isPendingStale(pending)) await clearPending();
+            return;
+          }
+        }
+        // A return from Checkout is a paid customer, not a fresh visitor: route
+        // them off the marketing front door and onto their wills, where the print
+        // confirmation and the "Your printed wills" record will land.
+        if (navigationRef.isReady()) navigationRef.navigate('Home');
+        try {
+          const willData = loadWillData(pending.willId);
+          const bytes = await generateWillPdf(willData);
 
-        if (pending.product === 'download') {
-          // Paid digital download: confirm payment, then deliver on-device.
-          // Nothing is uploaded and no copy is kept.
-          const res = await verifyDownload(sessionId);
+          if (pending.product === 'download') {
+            // Paid digital download: confirm payment, then deliver on-device.
+            // Nothing is uploaded and no copy is kept.
+            const res = await verifyDownload(sessionId);
+            await unlockDownload(pending.willId);
+            await deliverPdf(
+              bytes,
+              `Will_${willData.fullName.replace(/\s+/g, '_') || 'Draft'}.pdf`,
+            );
+            clearReturnParam();
+            await clearPending();
+            notify(
+              res.testmode
+                ? 'Test order complete — test mode, so nothing was charged. Your download is unlocked.'
+                : 'Payment received — your will has downloaded, and you can download it again any time.',
+              res.testmode ? 'Test order complete' : 'Downloaded',
+            );
+            return;
+          }
+
+          const res = await submitPrint({ sessionId, bytes, address: pending.address! });
+          // A print purchase also unlocks the download for that will (no double charge).
           await unlockDownload(pending.willId);
-          await deliverPdf(
-            bytes,
-            `Will_${willData.fullName.replace(/\s+/g, '_') || 'Draft'}.pdf`,
-          );
+          // A real order joins the printed list on this device, so it shows up
+          // under "Your printed wills" with its date and delivery estimate. A test
+          // order posts nothing, so it is deliberately not recorded.
+          if (!res.testmode) {
+            recordPrintedWill({
+              willId: pending.willId,
+              title: willData.fullName.trim(),
+              letterId: res.letterId,
+              printedAt: Date.now(),
+            });
+            setPrinted(listPrintedWills());
+          }
           clearReturnParam();
           await clearPending();
           notify(
             res.testmode
-              ? 'Test order complete — test mode, so nothing was charged. Your download is unlocked.'
-              : 'Payment received — your will has downloaded, and you can download it again any time.',
-            res.testmode ? 'Test order complete' : 'Downloaded',
+              ? 'Test order complete — submitted in test mode, so nothing was charged and nothing is posted.'
+              : 'Payment received. Your will is being printed and will be posted first-class. We keep no copy of your will.',
+            res.testmode ? 'Test order complete' : 'On its way',
           );
-          return;
+        } catch (err: any) {
+          if (err && err.code === 'refunded') {
+            // The order sat unfinished past the refund window and the money has
+            // already gone back. Nothing was printed; there is nothing to retry.
+            clearReturnParam();
+            await clearPending();
+            notify(
+              'This order was not completed in time, so it has been refunded in full and nothing was printed. You can order again whenever you are ready.',
+              'Order refunded',
+            );
+            return;
+          }
+          // Leave the session and the pending record in place: a retry is safe,
+          // and the worker will not double-charge or double-print.
+          console.error('print completion failed', err);
+          notify(
+            isWeb
+              ? 'Your payment went through, but submitting your will for printing did not complete. Reload this page to try again — you will not be charged again.'
+              : 'Your payment went through, but submitting your will for printing did not complete. Close and reopen the app to try again — you will not be charged again. If it has not printed within 48 hours, you will be refunded automatically.',
+            'Almost there',
+          );
         }
-
-        const res = await submitPrint({ sessionId, bytes, address: pending.address! });
-        // A print purchase also unlocks the download for that will (no double charge).
-        await unlockDownload(pending.willId);
-        // A real order joins the printed list on this device, so it shows up
-        // under "Your printed wills" with its date and delivery estimate. A test
-        // order posts nothing, so it is deliberately not recorded.
-        if (!res.testmode) {
-          recordPrintedWill({
-            willId: pending.willId,
-            title: willData.fullName.trim(),
-            letterId: res.letterId,
-            printedAt: Date.now(),
-          });
-          setPrinted(listPrintedWills());
-        }
-        clearReturnParam();
-        await clearPending();
-        notify(
-          res.testmode
-            ? 'Test order complete — submitted in test mode, so nothing was charged and nothing is posted.'
-            : 'Payment received. Your will is being printed and will be posted first-class. We keep no copy of your will.',
-          res.testmode ? 'Test order complete' : 'On its way',
-        );
-      } catch (err) {
-        // Leave ?session_id and the pending record in place: a reload retries,
-        // and the worker will not double-charge or double-print.
-        console.error('print completion failed', err);
-        notify(
-          'Your payment went through, but submitting your will for printing did not complete. Reload this page to try again — you will not be charged again.',
-          'Almost there',
-        );
+      } finally {
+        completing.current.delete(sessionId);
       }
-    })();
-  }, [ready, navReady]);
+    },
+    [],
+  );
+
+  // Web: coming back from Stripe Checkout with `?session_id=` in the URL.
+  useEffect(() => {
+    if (!ready || !navReady) return;
+    const sessionId = peekReturnedSession();
+    if (!sessionId) return;
+    completeCheckout(sessionId, { confirmed: true });
+  }, [ready, navReady, completeCheckout]);
+
+  // iOS: the in-app checkout sheet reports back through onCheckoutReturn. The
+  // deep link can also arrive on its own (Safari fallback, or a cold start from
+  // `sortedwill://paid?...`), and an order can be left pending if the app was
+  // closed mid-checkout, so that is re-checked once at launch.
+  useEffect(() => {
+    if (Platform.OS === 'web' || !ready || !navReady) return;
+    const unsubscribe = onCheckoutReturn(completeCheckout);
+    const onUrl = (url: string | null) => {
+      const sid = sessionIdFromReturnUrl(url);
+      if (sid) completeCheckout(sid, { confirmed: true });
+    };
+    const linkSub = Linking.addEventListener('url', ({ url }) => onUrl(url));
+    Linking.getInitialURL().then(onUrl).catch(() => {});
+    readPending().then(p => {
+      if (p) completeCheckout(p.sessionId, { confirmed: false });
+    });
+    return () => {
+      unsubscribe();
+      linkSub.remove();
+    };
+  }, [ready, navReady, completeCheckout]);
 
   // Arriving on an emailed sign-in link (`/?login=<token>`, web). Exchange the
   // one-time token for a session, pull the account's synced orders, and land on

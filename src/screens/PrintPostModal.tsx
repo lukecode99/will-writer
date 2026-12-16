@@ -84,8 +84,13 @@ export default function PrintPostModal({ visible, willId, defaultAddress, onClos
       });
       // Stash before leaving for Stripe so the browser round-trip can finish.
       await beginCheckout({ willId, sessionId, product: 'print', address }, url);
-      // Native only reaches here (web has navigated away). Leave the sheet up so
-      // the user can return and we can complete on next foreground.
+      // Native only reaches here (web has navigated away): the in-app checkout
+      // sheet has closed and App is finishing (or quietly re-checking) the order,
+      // so this sheet's job is done.
+      if (Platform.OS !== 'web') {
+        setBusy(false);
+        onClose();
+      }
     } catch (err) {
       console.error('checkout start failed', err);
       notify('Could not start checkout just now. Please try again in a moment.');

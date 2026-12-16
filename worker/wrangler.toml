@@ -19,9 +19,15 @@ DAILY_CAP = "50"
 # TEST_MODE unset -> inferred from the Stripe key (sk_test_ => test).
 # Set "false" only once live keys are in place.
 
-# Auto-refund sweep for paid-but-unclaimed sessions (optional; handler TODO).
-# [triggers]
-# crons = ["0 * * * *"]
+# Unclaimed-order sweep: refunds a paid print order that has not printed within
+# REFUND_AFTER_HOURS (default 48, capped at 12 days). Needs the Stripe key to be
+# allowed to create refunds. Handler: `scheduled` / sweepUnclaimed in src/index.js.
+REFUND_AFTER_HOURS = "48"
+# The iOS app's URL scheme (app.json "scheme"); GET /return bounces Checkout to it.
+APP_SCHEME = "sortedwill"
+
+[triggers]
+crons = ["0 * * * *"]
 
 # ---- Secrets to set (wrangler secret put <NAME>) ----
 #   STRIPE_SECRET_KEY            sk_test_... then sk_live_ (restricted) at go-live
