@@ -51,7 +51,9 @@ const STEPS: { title: string; body: string }[] = [
   },
   {
     title: 'Print it and sign it',
-    body: 'Download the PDF to print at home, or have us print and post it to you — then sign it in front of two witnesses to make it legally valid.',
+    body: Platform.OS === 'web'
+      ? 'Download the PDF for £10 to print at home, or have us print and post it to you for £14.99. Then sign it in front of two witnesses to make it legally valid.'
+      : 'We print it and post it to you for £14.99. Then sign it in front of two witnesses to make it legally valid.',
   },
 ];
 
@@ -86,13 +88,13 @@ export default function Landing({ onStart, onAccount }: Props) {
           {/* Hero */}
           <Text style={styles.heroHeading}>Write your will from home, the right way.</Text>
           <Text style={styles.heroSub}>
-            A proper will for England and Wales, made from a few plain questions. Free to write
-            and review — you only pay when you want to print it.
+            A proper will for England and Wales, made from a few plain questions. Answering
+            them is free, and you only pay when you want your finished will.
           </Text>
 
           <Button label="Start my will" onPress={onStart} />
           <Text style={styles.heroNote}>
-            Takes about ten minutes. Nothing to pay to see your finished will.
+            Takes about ten minutes. Check a summary of your answers before you pay.
           </Text>
 
           {/* How it works */}
@@ -113,7 +115,7 @@ export default function Landing({ onStart, onAccount }: Props) {
           <Text style={styles.sectionTitle}>What it costs</Text>
           <View style={styles.priceCard}>
             <View style={styles.priceRow}>
-              <Text style={styles.priceLabel}>Write and review your will</Text>
+              <Text style={styles.priceLabel}>Answer the questions and check a summary of your answers</Text>
               <Text style={styles.priceFree}>Free</Text>
             </View>
             {/* PDF-only download is a paid digital good — offered on the website,

@@ -366,8 +366,15 @@ export default function Review({ id, data, onEdit, onBack, onRestart }: Props) {
   return (
     <>
     <ScrollView contentContainerStyle={shared.scrollContent}>
-      <Text style={shared.heading}>Review Your Will</Text>
-      <Text style={shared.sub}>Check everything below before generating your PDF. Tap Edit to change any section.</Text>
+      {/* A summary of the answers, never the will's own wording. The document
+          itself is the paid product, so it only exists once it is downloaded
+          (£10, web) or printed and posted (£14.99). Showing the finished text
+          here would give it away. */}
+      <Text style={shared.heading}>Your answers</Text>
+      <Text style={shared.sub}>
+        Here is everything you have told us. This is a summary, not the will itself: your will is
+        written from these answers when you download it or we print it. Tap Edit to change any section.
+      </Text>
 
       <ProblemPanel
         tone="blocking"
@@ -552,6 +559,24 @@ export default function Review({ id, data, onEdit, onBack, onRestart }: Props) {
         </Text>
       </View>
 
+      <View style={styles.getWillPanel}>
+        <Text style={styles.getWillTitle}>Get your will</Text>
+        {unlocked ? (
+          <Text style={styles.getWillText}>
+            You have already paid for this will, so you can download it again any time on this device.
+          </Text>
+        ) : (
+          <Text style={styles.getWillText}>
+            Your finished will is written from the answers above, set out in full legal wording with
+            a signing guide on the front.{'\n'}
+            {Platform.OS === 'web'
+              ? '• £10: download it as a PDF to print and sign at home, and download it again any time on this device.\n'
+              : ''}
+            • £14.99: we print it and post it to you first class, ready to sign.
+          </Text>
+        )}
+      </View>
+
       {showDownload ? (
         <TouchableOpacity
           style={[shared.primaryBtn, (generating || !canGenerate) ? styles.btnDisabled : null]}
@@ -714,6 +739,26 @@ const styles = StyleSheet.create({
     fontSize: 12,
     color: '#856404',
     lineHeight: 18,
+  },
+  getWillPanel: {
+    backgroundColor: C.surface,
+    borderRadius: 12,
+    padding: 14,
+    marginTop: 8,
+    marginBottom: 12,
+    borderWidth: 1,
+    borderColor: C.border,
+  },
+  getWillTitle: {
+    fontSize: 15,
+    fontWeight: '700',
+    color: C.text,
+    marginBottom: 6,
+  },
+  getWillText: {
+    fontSize: 13,
+    color: C.text,
+    lineHeight: 20,
   },
   btnDisabled: {
     opacity: 0.45,
