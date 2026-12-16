@@ -71,6 +71,7 @@ import FuneralWishes from './src/screens/FuneralWishes';
 import Review from './src/screens/Review';
 import Home from './src/screens/Home';
 import Landing from './src/screens/Landing';
+import Suitability from './src/screens/Suitability';
 import Account from './src/screens/Account';
 
 /**
@@ -361,6 +362,7 @@ function Wizard({ id, onHome }: WizardProps) {
  */
 type RootStackParamList = {
   Landing: undefined;
+  Suitability: undefined;
   Home: undefined;
   Account: undefined;
   Wizard: { id: string };
@@ -638,6 +640,18 @@ export default function App() {
               {({ navigation }) => (
                 <Landing
                   onStart={() => navigation.navigate('Home')}
+                  onReadMore={() => navigation.navigate('Suitability')}
+                  onAccount={() => navigation.navigate('Account')}
+                />
+              )}
+            </Stack.Screen>
+
+            <Stack.Screen name="Suitability">
+              {({ navigation }) => (
+                <Suitability
+                  onBack={() => (navigation.canGoBack() ? navigation.goBack() : navigation.navigate('Landing'))}
+                  onStart={() => navigation.navigate('Home')}
+                  onLogoPress={() => navigation.navigate('Landing')}
                   onAccount={() => navigation.navigate('Account')}
                 />
               )}

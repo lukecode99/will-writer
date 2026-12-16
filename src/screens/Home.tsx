@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React from 'react';
 import { View, Text, TouchableOpacity, ScrollView, StyleSheet } from 'react-native';
 import { Button } from '../ui';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -6,7 +6,6 @@ import { WillSummary, PrintedWill, loadWillData } from '../storage';
 import { blockingProblems } from '../validation';
 import { confirmDestructive } from '../platform';
 import { C, shared, CONTENT_MAX_WIDTH } from './shared';
-import { SuitabilityLists } from './guide';
 import AppHeader from '../components/AppHeader';
 
 interface Props {
@@ -76,7 +75,6 @@ function addWorkingDays(ms: number, days: number): number {
 
 export default function Home({ wills, printed, onCreate, onOpen, onDelete, onLogoPress, onAccount, accountInitial }: Props) {
   const insets = useSafeAreaInsets();
-  const [showGuide, setShowGuide] = useState(false);
 
   return (
     <View style={styles.root}>
@@ -84,11 +82,11 @@ export default function Home({ wills, printed, onCreate, onOpen, onDelete, onLog
 
       <ScrollView contentContainerStyle={[shared.scrollContent, { paddingBottom: insets.bottom + 48 }]}>
         <View style={styles.column}>
-          <Text style={shared.heading}>Start a new will</Text>
-          <Text style={shared.sub}>
-            You can write your own, or fill one in on behalf of someone else. Either way, the
-            person the will belongs to is the one who has to sign it.
-          </Text>
+          {/* Just the choice. The suitability guide and the "see a solicitor"
+              disclaimer that used to sit below moved to the Read more page
+              (Suitability.tsx), linked from the landing page (Dec 2026). */}
+          <Text style={shared.heading}>Who is this will for?</Text>
+          <Text style={shared.sub}>Whoever the will is for is the one who signs it.</Text>
 
           <Button label="A will for me" onPress={() => onCreate(false)} />
 
@@ -175,30 +173,6 @@ export default function Home({ wills, printed, onCreate, onOpen, onDelete, onLog
             </>
           ) : null}
 
-          <Text style={shared.sectionTitle}>Is this app right for you?</Text>
-          <Text style={shared.hint}>
-            Worth two minutes before you start. Some situations need a solicitor, and this
-            says which.
-          </Text>
-
-          <TouchableOpacity
-            style={shared.addBtn}
-            onPress={() => setShowGuide(v => !v)}
-            accessibilityRole="button"
-          >
-            <Text style={shared.addBtnText}>
-              {showGuide ? 'Hide' : 'What this app can and cannot do'}
-            </Text>
-          </TouchableOpacity>
-
-          {showGuide ? <SuitabilityLists /> : null}
-
-          <Text style={styles.disclaimer}>
-            SortedWill produces a document from the answers you give it. It does not read
-            your circumstances and it is not legal advice. If anything on this page describes
-            you, the cost of an hour with a solicitor is small next to the cost of getting
-            this wrong.
-          </Text>
         </View>
       </ScrollView>
     </View>
@@ -279,11 +253,5 @@ const styles = StyleSheet.create({
     color: '#FFFFFF',
     fontSize: 13,
     fontWeight: '700',
-  },
-  disclaimer: {
-    fontSize: 12,
-    color: C.textLight,
-    lineHeight: 18,
-    marginTop: 24,
   },
 });
