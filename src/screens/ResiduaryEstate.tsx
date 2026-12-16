@@ -525,7 +525,10 @@ export default function ResiduaryEstate({ data, onChange, onNext, onBack }: Prop
               {b.isMinor ? (
                 <Text style={shared.hint}>
                   Because they are under 18, their share will be held on trust by your executors until
-                  their 18th birthday — it cannot be paid to them directly before then.
+                  their 18th birthday — it cannot be paid to them directly before then. If they die
+                  before turning 18, their share does not pass into their own estate; instead it goes
+                  to whoever else your will names to take it (your substitute or remaining
+                  beneficiaries).
                 </Text>
               ) : null}
             </>

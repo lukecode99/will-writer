@@ -179,9 +179,14 @@ All of these are in the worker unless noted:
   `502 print_failed` (`worker/src/index.js:280–290`). *(Deployed, not yet in this
   repo: it also emails the operator — the most likely cause is Intelliprint prepay
   running dry.)*
-- **Auto-refund sweep.** A paid-but-never-claimed session is recorded (`paid:<session>`,
-  ~7–14 day window) and a scheduled Cron sweep auto-refunds it via Stripe, so no one is
-  left paid-but-unprinted (`worker/src/index.js:334–341`).
+- **Auto-refund sweep.** A paid-but-never-claimed print session is recorded (`paid:<session>`,
+  14-day queue TTL) and an hourly scheduled Cron sweep (`scheduled` handler →
+  `sweepUnclaimed`) refunds it via Stripe once past the grace window (`REFUND_AFTER_HOURS`,
+  default 48h, hard cap 12 days), so no one is left paid-but-unprinted. Refunds carry a
+  per-session Idempotency-Key, the order is then marked `REFUNDED` and `/send` refuses it
+  with `410`; capped at 20 Stripe calls per run (`worker/src/index.js`: `scheduled` export,
+  `sweepUnclaimed`, `POST /v1/refunds`). *(Landed in PR #2; the crons are uncommented in
+  `wrangler.toml`.)*
 - **Daily circuit-breaker.** `count:<day>` enforces `DAILY_CAP` (50) independently of
   Intelliprint's own controls → `429 daily_cap` (`worker/src/index.js:248–254`).
 - **Auth rate-limiting.** Magic-link + OTP via Resend; repeated OTP attempts return
