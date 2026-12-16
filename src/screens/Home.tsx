@@ -4,7 +4,7 @@ import { Button } from '../ui';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { WillSummary, PrintedWill, loadWillData } from '../storage';
 import { blockingProblems } from '../validation';
-import { confirmDestructive } from '../platform';
+import { confirmDestructive, openLegal } from '../platform';
 import { C, shared, CONTENT_MAX_WIDTH } from './shared';
 import AppHeader from '../components/AppHeader';
 
@@ -16,6 +16,8 @@ interface Props {
   onDelete: (id: string) => void;
   onLogoPress: () => void;
   onAccount: () => void;
+  /** Open the "Is SortedWill right for you?" guide (Suitability.tsx). */
+  onReadMore: () => void;
   /** First letter of the signed-in account's email, for the header indicator. */
   accountInitial?: string;
 }
@@ -73,7 +75,7 @@ function addWorkingDays(ms: number, days: number): number {
   return d.getTime();
 }
 
-export default function Home({ wills, printed, onCreate, onOpen, onDelete, onLogoPress, onAccount, accountInitial }: Props) {
+export default function Home({ wills, printed, onCreate, onOpen, onDelete, onLogoPress, onAccount, onReadMore, accountInitial }: Props) {
   const insets = useSafeAreaInsets();
 
   return (
@@ -84,13 +86,20 @@ export default function Home({ wills, printed, onCreate, onOpen, onDelete, onLog
         <View style={styles.column}>
           {/* Just the choice. The suitability guide and the "see a solicitor"
               disclaimer that used to sit below moved to the Read more page
-              (Suitability.tsx), linked from the landing page (Dec 2026). */}
+              (Suitability.tsx), linked from the landing page (Dec 2026).
+              Returning users land here and skip the landing page, so this
+              screen links to the guide too: once under the buttons, and again
+              in the footer with the legal pages. */}
           <Text style={shared.heading}>Who is this will for?</Text>
           <Text style={shared.sub}>Whoever the will is for is the one who signs it.</Text>
 
           <Button label="A will for me" onPress={() => onCreate(false)} />
 
           <Button label="A will for someone else" variant="secondary" onPress={() => onCreate(true)} />
+
+          <TouchableOpacity onPress={onReadMore} accessibilityRole="link" style={styles.readMore}>
+            <Text style={styles.readMoreText}>Is this right for me? Read more</Text>
+          </TouchableOpacity>
 
           {wills.length > 0 ? (
             <>
@@ -173,6 +182,24 @@ export default function Home({ wills, printed, onCreate, onOpen, onDelete, onLog
             </>
           ) : null}
 
+
+          <View style={styles.footer}>
+            <TouchableOpacity onPress={onReadMore} accessibilityRole="link">
+              <Text style={styles.footerLink}>Is this right for me?</Text>
+            </TouchableOpacity>
+            <Text style={styles.footerDot}>·</Text>
+            <TouchableOpacity onPress={() => openLegal('terms')} accessibilityRole="link">
+              <Text style={styles.footerLink}>Terms</Text>
+            </TouchableOpacity>
+            <Text style={styles.footerDot}>·</Text>
+            <TouchableOpacity onPress={() => openLegal('privacy')} accessibilityRole="link">
+              <Text style={styles.footerLink}>Privacy</Text>
+            </TouchableOpacity>
+            <Text style={styles.footerDot}>·</Text>
+            <TouchableOpacity onPress={() => openLegal('refund')} accessibilityRole="link">
+              <Text style={styles.footerLink}>Refunds</Text>
+            </TouchableOpacity>
+          </View>
         </View>
       </ScrollView>
     </View>
@@ -253,5 +280,33 @@ const styles = StyleSheet.create({
     color: '#FFFFFF',
     fontSize: 13,
     fontWeight: '700',
+  },
+  readMore: {
+    alignSelf: 'center',
+    paddingVertical: 12,
+    marginTop: 4,
+  },
+  readMoreText: {
+    fontSize: 14,
+    fontWeight: '600',
+    color: C.primary,
+  },
+  footer: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    justifyContent: 'center',
+    alignItems: 'center',
+    gap: 8,
+    marginTop: 40,
+  },
+  footerLink: {
+    fontSize: 13,
+    fontWeight: '600',
+    color: C.primary,
+    paddingVertical: 8,
+  },
+  footerDot: {
+    fontSize: 13,
+    color: C.textLight,
   },
 });

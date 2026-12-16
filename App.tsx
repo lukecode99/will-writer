@@ -669,6 +669,7 @@ export default function App() {
                   onDelete={remove}
                   onLogoPress={() => navigation.navigate('Landing')}
                   onAccount={() => navigation.navigate('Account')}
+                  onReadMore={() => navigation.navigate('Suitability')}
                   accountInitial={account?.email}
                 />
               )}

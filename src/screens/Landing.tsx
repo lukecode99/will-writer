@@ -6,13 +6,13 @@ import {
   ScrollView,
   StyleSheet,
   Platform,
-  Linking,
   useWindowDimensions,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { C, shared } from './shared';
 import AppHeader from '../components/AppHeader';
 import { Button } from '../ui';
+import { openLegal } from '../platform';
 
 interface Props {
   /** Enter the app proper — the "Who is this will for?" / saved-wills screen. */
@@ -88,15 +88,6 @@ const SOLICITOR_INSTEAD: string[] = [
   'You want to leave out a spouse, child or dependant',
   'You need a lasting trust or inheritance tax planning',
 ];
-
-function openLegal(page: 'terms' | 'privacy' | 'refund') {
-  const path = `/${page}.html`;
-  if (Platform.OS === 'web' && typeof window !== 'undefined') {
-    window.open(path, '_blank', 'noopener');
-    return;
-  }
-  Linking.openURL(`https://sortedwill.co.uk${path}`).catch(() => {});
-}
 
 function PriceCard() {
   return (
