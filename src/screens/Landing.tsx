@@ -116,10 +116,16 @@ export default function Landing({ onStart, onAccount }: Props) {
               <Text style={styles.priceLabel}>Write and review your will</Text>
               <Text style={styles.priceFree}>Free</Text>
             </View>
-            <View style={styles.priceRow}>
-              <Text style={styles.priceLabel}>Download it as a PDF to print yourself</Text>
-              <Text style={styles.priceAmount}>£10</Text>
-            </View>
+            {/* PDF-only download is a paid digital good — offered on the website,
+                not in the iOS app (Apple would require In-App Purchase for it).
+                Hidden on native so the app never advertises a purchase it won't
+                sell; the physical print below is sold via Stripe and exempt. */}
+            {Platform.OS === 'web' ? (
+              <View style={styles.priceRow}>
+                <Text style={styles.priceLabel}>Download it as a PDF to print yourself</Text>
+                <Text style={styles.priceAmount}>£10</Text>
+              </View>
+            ) : null}
             <View style={[styles.priceRow, styles.priceRowLast]}>
               <Text style={styles.priceLabel}>We print it and post it to you, first class</Text>
               <Text style={styles.priceAmount}>£14.99</Text>
