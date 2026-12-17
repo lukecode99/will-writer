@@ -15,6 +15,9 @@ interface Props {
    *  circle on the Account control so the signed-in state is visible at a glance
    *  from any page, not only on the account screen itself. */
   accountInitial?: string;
+  /** Width of the header's content row. Defaults to the 560px form column; the
+   *  landing page passes its own wider column so the wordmark lines up with it. */
+  maxWidth?: number;
 }
 
 /**
@@ -25,12 +28,12 @@ interface Props {
  * Kept out of the wizard header deliberately — mid-will its header is a
  * progress bar, not navigation.
  */
-export default function AppHeader({ onLogoPress, onAccount, accountActive, accountInitial }: Props) {
+export default function AppHeader({ onLogoPress, onAccount, accountActive, accountInitial, maxWidth }: Props) {
   const insets = useSafeAreaInsets();
   const initial = accountInitial ? accountInitial.trim().charAt(0).toUpperCase() : '';
   return (
     <View style={[styles.header, { paddingTop: Math.max(insets.top, 12) }]}>
-      <View style={styles.inner}>
+      <View style={[styles.inner, maxWidth ? { maxWidth } : null]}>
         <TouchableOpacity
           style={styles.titleBlock}
           onPress={onLogoPress}

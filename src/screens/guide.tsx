@@ -5,10 +5,11 @@ import { C } from './shared';
 /**
  * The honest core of the service, in one place.
  *
- * These lists say what the app can and cannot be trusted with. They are shown on
- * the homepage (so a visitor knows before they start) and again on the
- * start/saved-wills screen — so they live here, as a single source of truth, and
- * can never drift apart between the two screens. A will that quietly fails is
+ * These lists say what the app can and cannot be trusted with. They are shown in
+ * full on the "Is SortedWill right for you?" page (Suitability.tsx), reached
+ * from the landing page's "Read more" link. The landing page shows short forms
+ * of four NOT_SUITABLE entries (SOLICITOR_INSTEAD in Landing.tsx), so keep the
+ * two in step. A will that quietly fails is
  * worse than no will, so the limits are named plainly, not buried in a licence.
  */
 

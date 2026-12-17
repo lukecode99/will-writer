@@ -1,4 +1,4 @@
-import { Alert, Platform } from 'react-native';
+import { Alert, Linking, Platform } from 'react-native';
 import * as FileSystem from 'expo-file-system';
 import * as Sharing from 'expo-sharing';
 
@@ -104,4 +104,18 @@ export async function deliverPdf(bytes: Uint8Array, filename: string): Promise<v
     UTI: 'com.adobe.pdf',
     dialogTitle: 'Your will',
   });
+}
+
+/**
+ * Open one of the site's legal pages (terms, privacy, refunds) in a new tab on
+ * web, or in the browser on iOS. Shared by the landing page and the start
+ * screen's footer.
+ */
+export function openLegal(page: 'terms' | 'privacy' | 'refund') {
+  const path = `/${page}.html`;
+  if (Platform.OS === 'web' && typeof window !== 'undefined') {
+    window.open(path, '_blank', 'noopener');
+    return;
+  }
+  Linking.openURL(`https://sortedwill.co.uk${path}`).catch(() => {});
 }
