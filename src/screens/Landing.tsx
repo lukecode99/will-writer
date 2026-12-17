@@ -93,10 +93,9 @@ function PriceCard() {
   return (
     <View style={styles.priceCard}>
       <Text style={styles.priceTitle}>What it costs</Text>
-      <View style={styles.priceRow}>
-        <Text style={styles.priceLabel}>Answer the questions and check your answers</Text>
-        <Text style={styles.priceFree}>Free</Text>
-      </View>
+      {/* The "What it costs" panel lists only the real prices — the free
+          answering step is stated in the intro paragraph above, so leading
+          this panel with a big "Free" would misread as the will being free. */}
       {/* PDF-only download is a paid digital good — offered on the website,
           not in the iOS app (Apple would require In-App Purchase for it).
           Hidden on native so the app never advertises a purchase it won't
